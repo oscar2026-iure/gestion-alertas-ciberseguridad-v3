@@ -1,5 +1,7 @@
 package ec.monitoreo.alertas;
 
+import ec.monitoreo.alertas.model.Seguimiento;
+import ec.monitoreo.alertas.model.Alerta;
 import jakarta.persistence.*;
 import java.awt.*;
 import java.time.LocalDateTime;

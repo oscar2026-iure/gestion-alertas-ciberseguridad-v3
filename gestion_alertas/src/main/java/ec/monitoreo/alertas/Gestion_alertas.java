@@ -1,5 +1,11 @@
 package ec.monitoreo.alertas;
 
+import ec.monitoreo.alertas.model.DetalleTecnico;
+import ec.monitoreo.alertas.model.Alerta;
+import ec.monitoreo.alertas.model.Personal;
+import ec.monitoreo.alertas.view.PanelPersonal;
+import ec.monitoreo.alertas.dao.AlertaDAO;
+import ec.monitoreo.alertas.dao.DetalleTecnicoDAO;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.EntityTransaction;
@@ -29,7 +35,12 @@ import javax.swing.text.JTextComponent;
 public class Gestion_alertas extends JFrame {
 
     private static final int MAX_RESULTADOS = 200;
-
+    private static final int ALERTAS_POR_PAGINA = 10;
+    private static final int DETALLES_POR_PAGINA = 10;
+    private int paginaDetalles = 0;
+    private int paginaAlertas = 0;
+    private String filtroAlertasActual = "";
+    private boolean incluirAnuladasActual = false;
     private final EntityManagerFactory fabrica;
     private final List<JButton> botones = new ArrayList<>();
 
@@ -178,6 +189,14 @@ public class Gestion_alertas extends JFrame {
         pestanas.addTab("Seguimiento y trazabilidad",
                 new PanelTrazabilidad(fabrica, this::cambiarOcupado, () -> ocupado));
 
+        pestanas.addTab(
+        "Personal",
+        new PanelPersonal(
+                fabrica,
+                this::cambiarOcupado,
+                () -> ocupado
+        )
+        );
         add(pestanas, BorderLayout.CENTER);
         add(lblInformacion, BorderLayout.SOUTH);
 
@@ -328,6 +347,7 @@ public class Gestion_alertas extends JFrame {
         agregarBoton(acciones, "Registrar", this::registrar);
         agregarBoton(acciones, "Actualizar", this::actualizar);
         agregarBoton(acciones, "Anular", this::anular);
+        agregarBoton(acciones, "Asignar personal", this::asignarPersonal);
 
         JPanel busqueda =
                 new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -346,7 +366,22 @@ public class Gestion_alertas extends JFrame {
         });
 
         busqueda.add(chkAnuladas);
+        
+        agregarBoton(busqueda, "Anterior", () -> {
+    if (paginaAlertas > 0) {
+        consultarPaginaAlertas(paginaAlertas - 1);
+    } else {
+        mensaje("Ya está en la primera página.");
+       }
+    });
 
+    agregarBoton(busqueda, "Siguiente", () -> {
+        if (alertas.size() == ALERTAS_POR_PAGINA) {
+            consultarPaginaAlertas(paginaAlertas + 1);
+        } else {
+            mensaje("No hay más resultados.");
+        }
+    });
         JPanel superior = new JPanel(new BorderLayout(5, 5));
         superior.add(formulario, BorderLayout.CENTER);
 
@@ -443,6 +478,22 @@ public class Gestion_alertas extends JFrame {
                 this::consultarDetalles
         );
 
+        agregarBoton(acciones, "Anterior", () -> {
+            if (paginaDetalles > 0) {
+                consultarPaginaDetalles(paginaDetalles - 1);
+            } else {
+                mensaje("Ya está en la primera página.");
+            }
+        });
+
+        agregarBoton(acciones, "Siguiente", () -> {
+            if (detalles.size() == DETALLES_POR_PAGINA) {
+                consultarPaginaDetalles(paginaDetalles + 1);
+            } else {
+                mensaje("No hay más detalles.");
+            }
+        });
+
         JPanel superior = new JPanel(new BorderLayout(5, 5));
 
         superior.add(lblAlertaDetalle, BorderLayout.NORTH);
@@ -503,6 +554,7 @@ public class Gestion_alertas extends JFrame {
     private void limpiar() {
 
         alertaSeleccionada = null;
+        paginaDetalles = 0;
 
         tablaAlertas.clearSelection();
 
@@ -576,81 +628,69 @@ public class Gestion_alertas extends JFrame {
             return;
         }
 
-        final String busqueda =
-                txtBuscar.getText().trim().toLowerCase(
-                        java.util.Locale.ROOT
-                );
+        filtroAlertasActual = txtBuscar.getText().trim();
+        incluirAnuladasActual = chkAnuladas.isSelected();
 
-        final boolean incluirAnuladas =
-                chkAnuladas.isSelected();
+        consultarPaginaAlertas(0);
+    }
+
+    private void consultarPaginaAlertas(int destino) {
+
+        if (ocupado || destino < 0) {
+            return;
+        }
+
+        final String filtro = filtroAlertasActual;
+        final boolean incluirAnuladas = incluirAnuladasActual;
 
         ejecutar(
-                "Consultando alertas...",
-                () -> {
-                    try (EntityManager gestor =
-                            fabrica.createEntityManager()) {
-
-                        String jpql =
-                                "SELECT a FROM Alerta a WHERE 1 = 1";
-
-                        if (!incluirAnuladas) {
-                            jpql += " AND a.activo = true";
-                        }
-
-                        if (!busqueda.isBlank()) {
-                            jpql +=
-                                    " AND (LOWER(a.descripcion) "
-                                    + "LIKE :texto ESCAPE '!'"
-                                    + " OR LOWER(a.responsable) "
-                                    + "LIKE :texto ESCAPE '!')";
-                        }
-
-                        jpql += " ORDER BY a.id DESC";
-
-                        TypedQuery<Alerta> consulta =
-                                gestor.createQuery(jpql, Alerta.class);
-
-                        if (!busqueda.isBlank()) {
-                            consulta.setParameter(
-                                    "texto",
-                                    "%" + escaparLike(busqueda) + "%"
-                            );
-                        }
-
-                        return consulta
-                                .setMaxResults(MAX_RESULTADOS)
-                                .getResultList();
-                    }
-                },
+                "Consultando página " + (destino + 1) + "...",
+                () -> new AlertaDAO(fabrica).consultar(
+                        filtro,
+                        incluirAnuladas,
+                        destino,
+                        ALERTAS_POR_PAGINA
+                ),
                 resultado -> {
 
-                    limpiar();
+                    if (resultado.isEmpty() && destino > 0) {
+                        lblInformacion.setText(
+                                "Página " + (paginaAlertas + 1)
+                                + " | No hay más resultados."
+                        );
 
+                        mensaje("No hay más resultados.");
+                        return;
+                    }
+
+                    paginaAlertas = destino;
+
+                    limpiar();
                     modeloAlertas.setRowCount(0);
                     alertas = resultado;
 
-                    for (Alerta a : alertas) {
+                    for (Alerta alerta : alertas) {
                         modeloAlertas.addRow(new Object[]{
-                            a.getId(),
-                            a.getFecha(),
-                            a.getDescripcion(),
-                            a.getSeveridad(),
-                            a.getResponsable(),
-                            a.getEstado(),
-                            a.isActivo() ? "SÍ" : "NO",
-                            a.getMotivoAnulacion()
+                            alerta.getId(),
+                            alerta.getFecha(),
+                            alerta.getDescripcion(),
+                            alerta.getSeveridad(),
+                            alerta.getResponsable(),
+                            alerta.getEstado(),
+                            alerta.isActivo() ? "SÍ" : "NO",
+                            alerta.getMotivoAnulacion()
                         });
                     }
 
                     lblInformacion.setText(
-                            "Resultados: " + alertas.size()
-                            + " | Máximo mostrado: "
-                            + MAX_RESULTADOS
+                            "Página " + (paginaAlertas + 1)
+                            + " | Alertas mostradas: " + alertas.size()
+                            + " | Hasta " + ALERTAS_POR_PAGINA
+                            + " por página"
                     );
                 }
         );
     }
-
     private static String escaparLike(String texto) {
         return texto
                 .replace("!", "!!")
@@ -675,6 +715,7 @@ public class Gestion_alertas extends JFrame {
         Alerta a = alertas.get(indice);
 
         alertaSeleccionada = a.getId();
+        paginaDetalles = 0;
 
         txtId.setText(a.getId().toString());
         txtDescripcion.setText(a.getDescripcion());
@@ -742,6 +783,75 @@ public class Gestion_alertas extends JFrame {
                 }),
                 actualizado -> {
                     mensaje("Alerta actualizada.");
+                    consultar();
+                }
+        );
+    }
+
+    private void asignarPersonal() {
+
+        if (ocupado || !exigirAlerta()) {
+            return;
+        }
+
+        String entrada = JOptionPane.showInputDialog(
+                this,
+                "Ingrese el ID de la persona registrada en Personal:"
+        );
+
+        if (entrada == null) {
+            return;
+        }
+
+        final Long personalId;
+
+        try {
+            personalId = Long.valueOf(entrada.trim());
+            if (personalId <= 0) {
+                throw new NumberFormatException();
+            }
+        } catch (NumberFormatException error) {
+            mensaje("Ingrese un ID numérico mayor que cero.");
+            return;
+        }
+
+        final Long alertaId = alertaSeleccionada;
+
+        ejecutar(
+                "Asignando responsable...",
+                () -> transaccion(gestor -> {
+                    Alerta alerta = buscarActiva(gestor, alertaId);
+                    Personal persona = gestor.find(Personal.class, personalId);
+
+                    if (persona == null) {
+                        throw new IllegalArgumentException(
+                                "No existe una persona con ese ID."
+                        );
+                    }
+
+                    if (!persona.isActivo()) {
+                        throw new IllegalArgumentException(
+                                "La persona está inactiva."
+                        );
+                    }
+
+                    String nombre = persona.getNombreCompleto();
+                    if (nombre.length() > Alerta.MAX_RESPONSABLE) {
+                        throw new IllegalArgumentException(
+                                "El nombre completo supera los "
+                                + Alerta.MAX_RESPONSABLE
+                                + " caracteres permitidos para el responsable."
+                        );
+                    }
+
+                    // Mantener el texto y la relación con la misma persona.
+                    alerta.setResponsable(nombre);
+                    alerta.setPersonalResponsable(persona);
+                    alerta.validarDatos();
+                    return alerta.getId();
+                }),
+                id -> {
+                    mensaje("Personal asignado a la alerta " + id + ".");
                     consultar();
                 }
         );
@@ -832,7 +942,10 @@ public class Gestion_alertas extends JFrame {
 
         DetalleTecnico datos = new DetalleTecnico();
 
-        datos.setTipoHallazgo(seleccionado(cmbTipoHallazgo));
+        String tipo = seleccionado(cmbTipoHallazgo);
+        datos.setTipoHallazgo(
+                "ARCHIVO MALICIOSO".equals(tipo) ? "ARCHIVO" : tipo
+        );
 
         datos.setDescripcion(
                 txtDetalleDescripcion.getText().trim()
@@ -956,54 +1069,42 @@ public class Gestion_alertas extends JFrame {
     }
 
     private void consultarDetalles() {
+        consultarPaginaDetalles(0);
+    }
 
-        if (!exigirAlerta() || ocupado) {
+    private void consultarPaginaDetalles(int destino) {
+        if (ocupado || destino < 0 || !exigirAlerta()) {
             return;
         }
-
         final Long id = alertaSeleccionada;
-
         ejecutar(
                 "Consultando detalles...",
-                () -> {
-                    try (EntityManager gestor =
-                            fabrica.createEntityManager()) {
-
-                        /*
-                         * Proyección: recupera únicamente las
-                         * columnas necesarias para esta pantalla.
-                         */
-                        return gestor.createQuery(
-                                "SELECT d.id, d.tipoHallazgo, "
-                                + "d.descripcion, d.cve, d.ttp, "
-                                + "d.vectorAtaque, d.estadoValidacion, "
-                                + "d.institucionAfectada, d.otroDetalle "
-                                + "FROM DetalleTecnico d "
-                                + "WHERE d.alerta.id = :id "
-                                + "ORDER BY d.id DESC",
-                                Object[].class
-                        )
-                                .setParameter("id", id)
-                                .setMaxResults(MAX_RESULTADOS)
-                                .getResultList();
-                    }
-                },
+                () -> new DetalleTecnicoDAO(fabrica).consultar(
+                        id, destino, DETALLES_POR_PAGINA
+                ),
                 resultado -> {
-
+                    if (resultado.isEmpty() && destino > 0) {
+                        lblInformacion.setText(
+                                "Alerta " + id + " | Página "
+                                + (paginaDetalles + 1)
+                                + " | No hay más detalles."
+                        );
+                        mensaje("No hay más detalles.");
+                        return;
+                    }
+                    paginaDetalles = destino;
                     limpiarDetalle();
-
                     modeloDetalles.setRowCount(0);
                     detalles = resultado;
-
                     for (Object[] fila : detalles) {
                         modeloDetalles.addRow(fila);
                     }
-
                     lblInformacion.setText(
                             "Alerta " + id
-                            + " | Detalles mostrados: "
-                            + detalles.size()
-                            + " | Máximo: " + MAX_RESULTADOS
+                            + " | Página " + (paginaDetalles + 1)
+                            + " | Detalles mostrados: " + detalles.size()
+                            + " | Hasta " + DETALLES_POR_PAGINA
+                            + " por página"
                     );
                 }
         );
@@ -1028,7 +1129,10 @@ public class Gestion_alertas extends JFrame {
         detalleSeleccionado = (Long) d[0];
 
         txtDetalleId.setText(texto(d[0]));
-        cmbTipoHallazgo.setSelectedItem(texto(d[1]));
+        String tipo = texto(d[1]);
+        cmbTipoHallazgo.setSelectedItem(
+                "ARCHIVO".equals(tipo) ? "ARCHIVO MALICIOSO" : tipo
+        );
 
         txtDetalleDescripcion.setText(texto(d[2]));
         txtCve.setText(texto(d[3]));
